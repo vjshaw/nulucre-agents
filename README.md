@@ -1,5 +1,7 @@
 # Nulucre Agents — Wallet Reputation Oracle for AI Agents
 
+[![mcptry](https://mcptry.com/badge/io.github.vjshaw/nulucre-wallet-reputation)](https://mcptry.com/server/io.github.vjshaw/nulucre-wallet-reputation)
+
 Real-time wallet trust scores across 4 chains, paid via x402 micropayments. No API keys, no accounts, no subscriptions — pure agent-to-agent commerce.
 
 **Base URL:** `https://agents.nulucre.com`  
