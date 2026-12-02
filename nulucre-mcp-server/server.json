@@ -9,7 +9,7 @@
     "url": "https://github.com/vjshaw/nulucre-agents",
     "source": "github"
   },
-  "version": "1.1.1",
+  "version": "1.1.2",
   "remotes": [
     {
       "type": "streamable-http",

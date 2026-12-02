@@ -1,3 +1,4 @@
+const fs = require('fs');
 const express = require('express');
 const axios = require('axios');
 const app = express();
@@ -5,7 +6,7 @@ app.use(express.json());
 
 // FREE TEST ENDPOINT - no payment required
 // Snapshot logger for validation cohort
-const fs = require('fs');
+
 const SNAPSHOT_LOG = '/root/agents/reputation-oracle/score-snapshots.ndjson';
 function logSnapshot(chain, wallet, result) {
   try {
@@ -21,22 +22,6 @@ function logSnapshot(chain, wallet, result) {
   } catch (e) { /* non-fatal */ }
 }
 
-app.get('/reputation/0x000000000000000000000000000000000000TEST', (req, res) => {
-  res.json({
-    wallet: '0x000000000000000000000000000000000000TEST',
-    score: 75,
-    status: 'TRUSTED',
-    breakdown: {
-      walletAge: { score: 25, raw: '365 days' },
-      txVolume: { score: 30, raw: '150 txs' },
-      contractInteractions: { score: 20, raw: '45 contracts' }
-    },
-    note: 'This is a free test response. Query a real wallet address for live scoring.',
-    pricing: '$0.001 USDC via x402 for real queries',
-    chains: ['ethereum', 'base', 'polygon'],
-    timestamp: new Date().toISOString()
-  });
-});
 const PORT = process.env.PORT_ORACLE || 3001;
 const WALLET = process.env.WALLET_ADDRESS || '0xYourWallet';
 function gate(price) {
@@ -47,13 +32,14 @@ function gate(price) {
         x402Version: 1,
         accepts: [{
           scheme: 'exact',
-          network: 'base-mainnet',
+          network: 'eip155:8453',
           maxAmountRequired: (parseFloat(price) * 1e6).toString(),
           resource: req.path,
           description: `Reputation Query - $${price} USDC`,
           payTo: WALLET,
           maxTimeoutSeconds: 300,
-          asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
+          asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+          extra: { name: 'USD Coin', symbol: 'USDC', decimals: 6, version: '2' }
         },
         {
           scheme: 'exact',
@@ -140,9 +126,130 @@ async function getScore(wallet) {
   const status = score>=80?'TRUSTED':score>=60?'VERIFIED':score>=40?'CAUTION':score>=20?'RISKY':'BLACKLISTED';
   return { wallet, score, status, breakdown: { walletAge: { score: Math.round(ageScore), raw: Math.round(ageInDays) + ' days' }, txVolume: { score: Math.round(txScore), raw: txCount + ' txs' } }, timestamp: new Date().toISOString() };
 }
+// Rate limiter: 10 free calls per IP per day
+const freeTierCounts = new Map();
+setInterval(() => freeTierCounts.clear(), 24 * 60 * 60 * 1000);
+
+function freeTier(req, res, next) {
+  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+  const count = freeTierCounts.get(ip) || 0;
+  if (count >= 10) {
+    return res.status(429).json({
+      error: 'Free tier limit reached',
+      message: '10 free calls per IP per day. Add a payment token to continue.',
+      docs: 'https://agents.nulucre.com/methodology'
+    });
+  }
+  freeTierCounts.set(ip, count + 1);
+  next();
+}
 app.get('/reputation/', (req, res) => res.json({ service: 'Reputation Oracle', usage: 'GET /reputation/{wallet}', price: '$0.001 USDC', methodology: 'https://agents.nulucre.com/methodology', chains: ['evm-81+', 'stellar:pubnet', 'xrpl:mainnet', 'solana:mainnet'] }));
 app.get('/health', (req, res) => res.json({ status: 'online', service: 'Reputation Oracle' }));
-app.get('/reputation/:wallet', gate('0.001'), async (req, res) => {
+
+// x402 discovery endpoints
+app.get('/.well-known/x402', (req, res) => {
+  res.json({
+    x402Version: 1,
+    openapi: 'https://agents.nulucre.com/openapi.json',
+    endpoints: [
+      { path: '/reputation/stellar/:gAddress', method: 'GET', price: '$0.001', networks: ['eip155:8453', 'stellar:pubnet'], example: { path: { gAddress: 'GDMTVHLWJTHSUDMZVVMXXH6VJHA4ZKJ5HXRP25FHQZFPXKJDGNZ4KTT' } } },
+      { path: '/reputation/stellar/signed/:gAddress', method: 'GET', price: '$0.01', networks: ['eip155:8453', 'stellar:pubnet'], example: { path: { gAddress: 'GDMTVHLWJTHSUDMZVVMXXH6VJHA4ZKJ5HXRP25FHQZFPXKJDGNZ4KTT' } } },
+      { path: '/reputation/:wallet', method: 'GET', price: '$0.001', networks: ['eip155:8453', 'stellar:pubnet'] },
+      { path: '/reputation/signed/:wallet', method: 'GET', price: '$0.01', networks: ['eip155:8453', 'stellar:pubnet'] },
+      { path: '/reputation/xrpl/:rAddress', method: 'GET', price: '$0.001', networks: ['eip155:8453', 'stellar:pubnet'] },
+      { path: '/reputation/solana/:address', method: 'GET', price: '$0.001', networks: ['eip155:8453', 'stellar:pubnet'] }
+    ]
+  });
+});
+
+app.get('/openapi.json', (req, res) => {
+  res.json({
+    openapi: '3.1.0',
+    info: {
+      title: 'Nulucre Wallet Reputation Oracle',
+      version: '1.1.1',
+      description: 'On-chain wallet trust scores via x402 micropayments for Stellar, EVM, XRPL, and Solana addresses.',
+      contact: { email: 'contact@nulucre.com', url: 'https://nulucre.com' }
+    },
+    servers: [{ url: 'https://agents.nulucre.com', description: 'Production' }],
+    paths: {
+      '/reputation/stellar/{gAddress}': {
+        get: {
+          summary: 'Stellar wallet reputation score',
+          description: 'Returns 0-100 trust score, transaction history, and behavioral signals for a Stellar address.',
+          security: [],
+          'x-payment-info': { price: { mode: 'fixed', currency: 'USD', amount: '0.001' }, protocols: [{ x402: {} }] },
+          parameters: [{ name: 'gAddress', in: 'path', required: true, schema: { type: 'string' }, description: 'Stellar G-address. Example: GDMTVHLWJTHSUDMZVVMXXH6VJHA4ZKJ5HXRP25FHQZFPXKJDGNZ4KTT', example: 'GDMTVHLWJTHSUDMZVVMXXH6VJHA4ZKJ5HXRP25FHQZFPXKJDGNZ4KTT' }],
+          responses: {
+            '200': { description: 'Reputation score returned' },
+            '402': { description: 'Payment required via x402' }
+          }
+        }
+      },
+      '/reputation/stellar/signed/{gAddress}': {
+        get: {
+          summary: 'Stellar wallet signed reputation score',
+          description: 'Returns ECDSA-P256 signed trust score for Stellar address.',
+          security: [],
+          'x-payment-info': { price: { mode: 'fixed', currency: 'USD', amount: '0.01' }, protocols: [{ x402: {} }] },
+          parameters: [{ name: 'gAddress', in: 'path', required: true, schema: { type: 'string' }, description: 'Stellar G-address. Example: GDMTVHLWJTHSUDMZVVMXXH6VJHA4ZKJ5HXRP25FHQZFPXKJDGNZ4KTT', example: 'GDMTVHLWJTHSUDMZVVMXXH6VJHA4ZKJ5HXRP25FHQZFPXKJDGNZ4KTT' }],
+          responses: {
+            '200': { description: 'Signed score returned' },
+            '402': { description: 'Payment required via x402' }
+          }
+        }
+      },
+      '/reputation/{wallet}': {
+        get: {
+          summary: 'EVM wallet reputation score',
+          description: 'Returns 0-100 trust score for an EVM wallet address across 81+ chains.',
+          security: [],
+          'x-payment-info': { price: { mode: 'fixed', currency: 'USD', amount: '0.001' }, protocols: [{ x402: {} }] },
+          parameters: [{ name: 'wallet', in: 'path', required: true, schema: { type: 'string' }, description: 'EVM wallet address. Example: 0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045' }],
+          responses: {
+            '200': { description: 'Reputation score returned' },
+            '402': { description: 'Payment required via x402' }
+          }
+        }
+      },
+      '/reputation/xrpl/{rAddress}': {
+        get: {
+          summary: 'XRPL wallet reputation score',
+          description: 'Returns 0-100 trust score for an XRPL r-address.',
+          security: [],
+          'x-payment-info': { price: { mode: 'fixed', currency: 'USD', amount: '0.001' }, protocols: [{ x402: {} }] },
+          parameters: [{ name: 'rAddress', in: 'path', required: true, schema: { type: 'string' }, description: 'XRPL r-address. Example: rN7n3473SaZBCG4dFL83w7PB5fZBNATGCY' }],
+          responses: {
+            '200': { description: 'Reputation score returned' },
+            '402': { description: 'Payment required via x402' }
+          }
+        }
+      },
+      '/reputation/solana/{address}': {
+        get: {
+          summary: 'Solana wallet reputation score',
+          description: 'Returns 0-100 trust score for a Solana wallet address.',
+          security: [],
+          'x-payment-info': { price: { mode: 'fixed', currency: 'USD', amount: '0.001' }, protocols: [{ x402: {} }] },
+          parameters: [{ name: 'address', in: 'path', required: true, schema: { type: 'string' }, description: 'Solana wallet address. Example: 9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM' }],
+          responses: {
+            '200': { description: 'Reputation score returned' },
+            '402': { description: 'Payment required via x402' }
+          }
+        }
+      },
+      '/health': {
+        get: {
+          summary: 'Health check',
+          description: 'Free health check endpoint.',
+          security: [],
+          responses: { '200': { description: 'Service online' } }
+        }
+      }
+    }
+  });
+});
+app.get('/reputation/:wallet', freeTier, async (req, res) => {
   const { wallet } = req.params;
   if (!/^0x[a-fA-F0-9]{40}$/.test(wallet)) return res.status(400).json({ error: 'Invalid wallet' });
   try {
@@ -240,11 +347,6 @@ async function getXrplScore(rAddress) {
     timestamp: new Date().toISOString()
   };
 }
-
-// XRPL TEST ENDPOINT — free, no payment required
-app.get('/reputation/xrpl/rTEST00000000000000000000000000000', (req, res) => {
-  res.json({ wallet: 'rTEST00000000000000000000000000000', network: 'xrpl:mainnet', score: 72, status: 'VERIFIED', note: 'Test endpoint — static response, no payment required', timestamp: new Date().toISOString() });
-});
 
 // XRPL REPUTATION ENDPOINT
 app.get('/reputation/xrpl/:rAddress', gate('0.001'), async (req, res) => {
@@ -353,11 +455,6 @@ async function getSolanaScore(address) {
   };
 }
 
-// SOLANA TEST ENDPOINT — free, no payment required
-app.get('/reputation/solana/TEST11111111111111111111111111111111111111', (req, res) => {
-  res.json({ wallet: 'TEST11111111111111111111111111111111111111', network: 'solana:mainnet', score: 72, status: 'VERIFIED', note: 'Test endpoint — static response, no payment required', timestamp: new Date().toISOString() });
-});
-
 // SOLANA REPUTATION ENDPOINT
 app.get('/reputation/solana/:address', gate('0.001'), async (req, res) => {
   try {
@@ -389,6 +486,68 @@ app.get('/reputation/solana/signed/:address', gate('0.01'), async (req, res) => 
   }
 });
 
+
+
+// ── Free Public Cohort Routes ──────────────────────────────────────────────────
+
+const SNAPSHOT_FILE = '/root/agents/reputation-oracle/score-snapshots.ndjson';
+const ATTEST_FILE   = '/root/agents/reputation-oracle/cohort-attestations.json';
+
+function loadSnapshots() {
+  try {
+    const lines = fs.readFileSync(SNAPSHOT_FILE, 'utf8').trim().split('\n');
+    return lines.filter(l => l.trim()).map(l => JSON.parse(l));
+  } catch { return []; }
+}
+
+function loadAttestations() {
+  try {
+    return JSON.parse(fs.readFileSync(ATTEST_FILE, 'utf8'));
+  } catch { return []; }
+}
+
+app.get('/cohort', (req, res) => {
+  const records = loadSnapshots();
+  const attestations = loadAttestations();
+  const cohorts = {};
+  for (const r of records) {
+    const id = r.cohort_id || r.cohort || 'jan2027-v1';
+    if (!cohorts[id]) cohorts[id] = { cohort_id: id, record_count: 0, chains: [] };
+    cohorts[id].record_count++;
+  }
+  for (const a of attestations) {
+    if (cohorts[a.cohort_id]) {
+      cohorts[a.cohort_id].attested = true;
+      cohorts[a.cohort_id].attested_at = a.attested_at;
+      cohorts[a.cohort_id].sha256 = a.sha256;
+      cohorts[a.cohort_id].chains = Object.keys(a.chains || {}).filter(c => a.chains[c]?.tx && a.chains[c].tx !== 'SKIP');
+    }
+  }
+  res.json({ cohorts: Object.values(cohorts), free_tier_note: "Cohort validation data is free and public.", verify_docs: "https://nulucre.com/verify" });
+});
+
+app.get('/cohort/:id', (req, res) => {
+  const id = req.params.id;
+  const allRecords = loadSnapshots();
+  const records = allRecords.filter(r => (r.cohort_id || r.cohort || 'jan2027-v1') === id);
+  if (!records.length) return res.status(404).json({ error: 'Cohort not found' });
+  const attestations = loadAttestations().find(a => a.cohort_id === req.params.id) || null;
+  res.json({ cohort_id: req.params.id, record_count: records.length, attestation: attestations ? { sha256: attestations.sha256, attested_at: attestations.attested_at, chains: attestations.chains } : null, records: records.map(r => ({ chain: r.chain, wallet: r.wallet, label: r.label, score_at_seed: r.score_at_seed, status_at_seed: r.status_at_seed, seeded: r.seeded })) });
+});
+
+app.get('/cohort/:id/wallet/:address', (req, res) => {
+  const addr = req.params.address.toLowerCase();
+  const records = loadSnapshots().filter(r => (r.cohort_id || r.cohort || 'jan2027-v1') === req.params.id && (r.wallet?.toLowerCase() === addr || r.wallet === req.params.address));
+  if (!records.length) return res.status(404).json({ error: 'Wallet not found in cohort' });
+  res.json({ cohort_id: req.params.id, wallet: req.params.address, snapshots: records.map(r => ({ seeded: r.seeded, score: r.score_at_seed, status: r.status_at_seed, breakdown: r.breakdown })) });
+});
+
+app.get('/cohort/:id/attestation', (req, res) => {
+  const attest = loadAttestations().find(a => a.cohort_id === req.params.id);
+  if (!attest) return res.status(404).json({ error: 'No attestation found for this cohort' });
+  res.json({ ...attest, how_to_verify: ["1. Download from https://github.com/vjshaw/nulucre-data", "2. Run: sha256sum score-snapshots-" + (attest.snapshot_date||'') + ".ndjson", "3. Compare to sha256 field above", "4. Confirm hash in Stellar explorer link above"] });
+});
+// ── End Free Public Cohort Routes ──────────────────────────────────────────────
 
 app.listen(PORT, () => console.log(`Reputation Oracle running on :${PORT}`));
 
@@ -847,26 +1006,6 @@ app.get('/reputation/stellar/:gAddress', gate('0.001'), async (req, res) => {
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
-});
-
-// STELLAR FREE TEST ENDPOINT
-app.get('/reputation/stellar/GTEST00000000000000000000000000000000000000000000000000', (req, res) => {
-  res.json({
-    wallet: 'GTEST00000000000000000000000000000000000000000000000000',
-    network: 'stellar:pubnet',
-    score: 72,
-    status: 'VERIFIED',
-    breakdown: {
-      accountAge: { score: 20, raw: '292 days' },
-      txVolume: { score: 18, raw: '25 transactions' },
-      assetDiversity: { score: 16, raw: '4 assets held' },
-      dexParticipation: { score: 10, raw: '7 DEX trades' },
-      networkTrust: { score: 8, raw: '3 trustlines' }
-    },
-    note: 'Free test response. Query a real G... address for live scoring.',
-    chains: ['stellar:pubnet'],
-    timestamp: new Date().toISOString()
-  });
 });
 
 
