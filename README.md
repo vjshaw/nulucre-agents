@@ -1,174 +1,99 @@
 # Nulucre Agents — Wallet Reputation Oracle for AI Agents
 
-[![mcptry](https://mcptry.com/badge/io.github.vjshaw/nulucre-wallet-reputation)](https://mcptry.com/server/io.github.vjshaw/nulucre-wallet-reputation)
+Wallet trust scores for EVM, Solana, XRPL and Stellar addresses, paid per call over x402 micropayments. No API keys and no accounts: an agent pays $0.001 USDC on Base and gets the score.
 
-Real-time wallet trust scores across 4 chains, paid via x402 micropayments. No API keys, no accounts, no subscriptions — pure agent-to-agent commerce.
+- **Base URL:** https://agents.nulucre.com
+- **Methodology:** https://agents.nulucre.com/methodology
+- **MCP server (read-only, rate-limited):** https://mcp.nulucre.com/mcp
+- **Website:** https://nulucre.com
 
-**Base URL:** `https://agents.nulucre.com`  
-**Methodology:** `https://agents.nulucre.com/methodology`  
-**MCP Server:** `https://agents.nulucre.com/mcp`
-
----
-
-## Endpoints
+## Endpoints (x402 v2)
 
 | Endpoint | Price | Description |
-|----------|-------|-------------|
-| `GET /reputation/{wallet}` | $0.001 USDC | EVM wallet score (81+ chains) |
-| `GET /reputation/signed/{wallet}` | $0.01 USDC | EVM score with ECDSA proof |
-| `GET /reputation/stellar/{G-address}` | $0.001 USDC | Stellar wallet score |
-| `GET /reputation/stellar/signed/{G-address}` | $0.01 USDC | Stellar score with ECDSA proof |
-| `GET /reputation/xrpl/{r-address}` | $0.001 USDC | XRPL wallet score |
-| `GET /reputation/solana/{address}` | $0.001 USDC | Solana wallet score |
-| `POST /verify` | $0.01 USDC | DeFi TVL fact verification |
-| `GET /tvl/{protocol}` | FREE | Raw TVL lookup |
-| `GET /health` | FREE | Health check |
-| `GET /methodology` | FREE | Scoring methodology |
+|---|---|---|
+| `GET /v2/reputation/{wallet}` | $0.001 USDC | EVM wallet score |
+| `GET /v2/reputation/solana/{address}` | $0.001 USDC | Solana wallet score |
+| `GET /v2/reputation/xrpl/{address}` | $0.001 USDC | XRPL wallet score |
+| `GET /v2/reputation/stellar/{address}` | $0.001 USDC | Stellar wallet score |
+| `GET /health` | free | Health check |
+| `GET /methodology` | free | Scoring methodology |
 
----
+A malformed address returns `400` and is not charged.
 
-## Payment Networks
+The earlier v1 routes (`/reputation/...`) are retired and return `410`. Signed (ECDSA) scores are being migrated to v2 and are currently unavailable.
 
-| Network | Token | Pay To |
-|---------|-------|--------|
-| Base Mainnet | USDC (ERC-20) | `0xd97C122cB81894213C67Bcc774448955d09915bC` |
-| Stellar Pubnet | USDC (SEP-41) | `GCRUBFDANV52JP3URUJ7EZGPZKFEESBTW7T3FV2SJXZZGB6HDNRBWV24` |
-| Solana Mainnet | USDC (SPL) | `GCRUBFDANv52JP3URUJ7EZGPZKFEESBTW7T3FV2SJXZZGB6HDNRBWV24` |
+## Payment
 
----
+| Network | Token | Pay to |
+|---|---|---|
+| Base mainnet (`eip155:8453`) | USDC | `0xd97C122cB81894213C67Bcc774448955d09915bC` |
 
-## Score Bands
+Payments are verified and settled through the Coinbase CDP facilitator. Stellar and Solana addresses can be scored, but payment is on Base only.
 
-| Score | Status | Meaning |
-|-------|--------|---------|
-| 80–100 | `TRUSTED` | Long history, high activity, broad multi-chain footprint |
-| 60–79 | `VERIFIED` | Established wallet with meaningful on-chain history |
-| 40–59 | `CAUTION` | Limited history or signals |
-| 20–39 | `RISKY` | Very new, inactive, or abnormal patterns |
-| 0–19 | `BLACKLISTED` | Sanctioned or near-zero activity |
-| — | `INSUFFICIENT_DATA` | Fewer than 5 txs (EVM/Solana) or 3 txs (Stellar/XRPL) — not a risk verdict |
+How a call works:
 
-Full methodology: https://agents.nulucre.com/methodology
+1. The agent calls an endpoint without payment and receives `402 Payment Required` with a `PAYMENT-REQUIRED` header describing the price, network and asset.
+2. The agent signs a USDC payment and retries with a `PAYMENT-SIGNATURE` header.
+3. The server returns the score and a `PAYMENT-RESPONSE` header confirming settlement.
 
----
+## Sanctions screening
 
-## Standard Response
+| Chain | Coverage |
+|---|---|
+| EVM, Solana, XRPL | The address is checked for a direct match against the U.S. Treasury OFAC SDN list, refreshed daily. A listed address scores 0 and returns `BLACKLISTED`. |
+| Stellar | **Not covered.** The OFAC SDN list has no Stellar address type, so Stellar results report `sanctionsCheck` as `UNCHECKED` and say why. |
+
+Every response includes a `sanctionsCheck` field. Limits:
+
+- Exact address matching only. It does not trace funds or identify indirect exposure.
+- OFAC states that its address listings are not likely to be exhaustive.
+- If the list is unavailable or stale, the result says `UNCHECKED` rather than `CLEAR`.
+- Results are informational and are not legal or compliance advice.
+
+## Response
+
+Abbreviated example for a Solana address:
 
 ```json
 {
-  "wallet": "0x123...abc",
-  "score": 74,
-  "status": "VERIFIED",
-  "network": "evm",
+  "wallet": "So11111111111111111111111111111111111111112",
+  "network": "solana:mainnet",
+  "score": 45,
+  "status": "CAUTION",
   "breakdown": {
-    "walletAge": { "score": 28, "raw": "3400 days" },
-    "txVolume": { "score": 35, "raw": "2100 txs" },
-    "defiActivity": { "score": 6, "raw": "3 protocols" },
-    "multiChain": { "score": 5, "raw": "2 EVM chains" }
-  },
-  "timestamp": "2026-10-20T00:00:00.000Z"
+    "accountAge": { "score": 0, "raw": "0 days" },
+    "txVolume": { "score": 18, "raw": "200 transactions" },
+    "solBalance": { "score": 15, "raw": "1944.6768 SOL" },
+    "tokenDiversity": { "score": 10, "raw": "408 token accounts" }
+  }
 }
 ```
 
-Thin-file response:
+Scores come from live public chain data, so two calls made minutes apart can differ slightly. The full list of signals and how they are weighted is in the [methodology](https://agents.nulucre.com/methodology).
 
-```json
-{
-  "wallet": "0x123...abc",
-  "score": null,
-  "status": "INSUFFICIENT_DATA",
-  "message": "Too few transactions to score reliably",
-  "timestamp": "2026-10-20T00:00:00.000Z"
-}
-```
-
----
-
-## How x402 Payment Works
-
-1. Agent calls endpoint
-2. Server returns `402 Payment Required` with payment details (Base, Stellar, or Solana)
-3. Agent sends USDC on chosen network
-4. Agent includes payment proof in next request header
-5. Server verifies and returns score
-
-No accounts. No API keys. Fully autonomous.
-
----
-
-## Cryptographic Verification
-
-Signed endpoints return an ECDSA-P256 signature verifiable against the Nulucre public key.
-
-- **JWKS:** `https://nulucre.com/.well-known/jwks.json`
-- **Algorithm:** ECDSA-P256 / SHA-256 / IEEE P1363
-
----
-
-## Agent Discovery
-
-https://agents.nulucre.com/reputation/
-https://nulucre.com/.well-known/agent.json
-https://nulucre.com/.well-known/x402.json
-https://nulucre.com/.well-known/jwks.json
-https://nulucre.com/openapi.json
-
-
----
-
-## Quick Start
+## Quick start
 
 ```bash
 # Free health check
 curl https://agents.nulucre.com/health
 
-# Free TVL lookup
-curl https://agents.nulucre.com/tvl/aave
-
-# EVM wallet score (requires x402 payment)
-curl https://agents.nulucre.com/reputation/0xYourWalletAddress
-
-# EVM signed score with ECDSA proof
-curl https://agents.nulucre.com/reputation/signed/0xYourWalletAddress
-
-# Stellar wallet score
-curl https://agents.nulucre.com/reputation/stellar/GYourStellarAddress
-
-# XRPL wallet score
-curl https://agents.nulucre.com/reputation/xrpl/rYourXRPLAddress
-
-# Solana wallet score
-curl https://agents.nulucre.com/reputation/solana/YourSolanaAddress
-
-# Fact verification
-curl -X POST https://agents.nulucre.com/verify \
-  -H "Content-Type: application/json" \
-  -d '{"claim": "Uniswap has $5B TVL", "protocol": "uniswap"}'
+# Unpaid call: returns 402 with a PAYMENT-REQUIRED header
+curl -i https://agents.nulucre.com/v2/reputation/solana/So11111111111111111111111111111111111111112
 ```
 
----
+To pay and receive the score, use an x402 v2 client such as `@x402/fetch`.
 
-## Stack
+## Discovery
 
-- Node.js + Express + PM2
-- x402 payment protocol (Base, Stellar, Solana)
-- Etherscan V2, Alchemy, Ankr, DeBank/Moralis (EVM)
-- Stellar Horizon + StellarExpert (Stellar)
-- xrplcluster.com (XRPL)
-- Solana Mainnet RPC (Solana)
-- ECDSA-P256 cryptographic signing
-- Nginx reverse proxy on Ubuntu VPS
+- x402 discovery: https://agents.nulucre.com/.well-known/x402
+- OpenAPI: https://agents.nulucre.com/openapi.json
 
----
+## MCP tools
 
-## Links
+All read-only: `nulucre_score_evm`, `nulucre_score_solana`, `nulucre_score_xrpl`, `nulucre_score_stellar`, `nulucre_cohort_list`, `nulucre_cohort_attestation`. Each score tool takes an `address`. Connector use is rate-limited and shared across callers; use the paid endpoints above for production.
 
-- 🌐 Website: https://nulucre.com
-- 📖 Methodology: https://agents.nulucre.com/methodology
-- 🔌 MCP Server: https://agents.nulucre.com/mcp
-- 🔑 JWKS: https://nulucre.com/.well-known/jwks.json
-- 📧 Contact: info@nulucre.com
+## Contact
 
----
+info@nulucre.com
 
 MIT License — © 2026 Nulucre Inc.
