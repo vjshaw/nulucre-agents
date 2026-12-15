@@ -94,6 +94,6 @@ All read-only: `nulucre_score_evm`, `nulucre_score_solana`, `nulucre_score_xrpl`
 
 ## Contact
 
-info@nulucre.com
+contact@nulucre.com
 
 MIT License — © 2026 Nulucre Inc.
